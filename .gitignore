@@ -22,3 +22,7 @@ benchmarks/*.json
 .env
 .env.*
 *.log
+
+# Local AI-tooling artifacts (not part of the submission)
+.agents/
+SKILLS_SETUP_REPORT.md
