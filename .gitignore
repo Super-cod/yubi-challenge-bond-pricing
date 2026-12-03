@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+htmlcov/
+.coverage
+
+# Rust
+target/
+**/*.rs.bk
+
+# Project outputs & secrets
+out/
+benchmarks/*.json
+.env
+.env.*
+*.log
