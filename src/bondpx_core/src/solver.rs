@@ -99,6 +99,7 @@ fn brent_solve<F: Fn(f64) -> Result<f64, CoreError>>(
 }
 
 /// Solve YTM from target dirty price using Newton-Raphson with Brent fallback (T-408).
+#[allow(clippy::too_many_arguments)]
 pub fn solve_yield_from_dirty_price(
     freq: i32,
     dc: DayCount,

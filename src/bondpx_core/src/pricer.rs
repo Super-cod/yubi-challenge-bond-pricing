@@ -95,6 +95,7 @@ fn discount_exponents(
 }
 
 /// Compute dirty/clean price, analytic derivatives, and Macaulay duration (T-407).
+#[allow(clippy::too_many_arguments)]
 pub fn price_and_derivatives(
     freq: i32,
     dc: DayCount,

@@ -56,6 +56,7 @@ pub fn outstanding_notional_at(
 }
 
 /// Build cashflows and compute accrued interest (T-406).
+#[allow(clippy::too_many_arguments)]
 pub fn build_cashflows(
     face: f64,
     base_coupon: f64,
@@ -119,6 +120,7 @@ pub fn build_cashflows(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn compute_accrued(
     issue: i32,
     maturity: i32,

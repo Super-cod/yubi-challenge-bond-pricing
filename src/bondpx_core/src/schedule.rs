@@ -5,6 +5,8 @@ use crate::error::CoreError;
 
 const MAX_PERIODS: usize = 1200;
 
+type RawPeriod = (i32, i32, i32, i32, bool);
+
 #[derive(Debug, Clone, Copy)]
 pub struct Period {
     pub acc_start: i32,
@@ -23,7 +25,7 @@ fn generate_backward(
     long_first: bool,
     first_cpn: Option<i32>,
     penult_cpn: Option<i32>,
-) -> Result<Vec<(i32, i32, i32, i32, bool)>, CoreError> {
+) -> Result<Vec<RawPeriod>, CoreError> {
     let mut dates: Vec<i32> = if let Some(pc) = penult_cpn {
         vec![maturity, pc]
     } else {
@@ -96,7 +98,7 @@ fn generate_forward(
     eom: bool,
     long_last: bool,
     first_cpn: Option<i32>,
-) -> Result<Vec<(i32, i32, i32, i32, bool)>, CoreError> {
+) -> Result<Vec<RawPeriod>, CoreError> {
     let mut dates: Vec<i32> = if let Some(fc) = first_cpn {
         vec![issue, fc]
     } else {
@@ -150,6 +152,7 @@ fn generate_forward(
 }
 
 /// Generate coupon accrual and payment periods (T-405).
+#[allow(clippy::too_many_arguments)]
 pub fn generate_schedule(
     issue: i32,
     maturity: i32,
