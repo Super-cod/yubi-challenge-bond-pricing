@@ -24,7 +24,9 @@ jobs:
       - name: Run Rust clippy
         env:
           PYO3_PYTHON: ${{ github.workspace }}/.venv/bin/python
-        run: cargo clippy --manifest-path src/bondpx_core/Cargo.toml -- -D warnings
+        run: |
+          rustup component add clippy
+          cargo clippy --manifest-path src/bondpx_core/Cargo.toml -- -D warnings
       - run: uv run maturin develop --release
       - name: Run full test suite with Rust required
         env:
