@@ -1,0 +1,10 @@
+{
+  "IN_NSE": {
+    "synthetic": true,
+    "valid_until": "2060-12-31",
+    "weekend": [
+      5,
+      6
+    ]
+  }
+}

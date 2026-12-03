@@ -88,10 +88,10 @@ Stage `test`: `FROM builder`, `uv sync --frozen` (with the dev group), installs 
 
 | Measurement | Machine | Value |
 |---|---|---|
-| Cold `docker build` | | _TBD_ |
-| `docker run` (sample, 2,000 bonds) | | _TBD_ |
-| Total `make run` (cold) | | _TBD_ |
-| Runtime image size | | _TBD_ |
+| `docker build` | Windows 11 + Docker Desktop WSL2 | `84.79 s` (warm base layers) |
+| `docker run` (sample, 2,000 bonds) | Windows 11 + Docker Desktop WSL2 | `1.52 s` (`price_ms: 210.454 ms`, `rust` backend) |
+| Total `docker build` + `docker run` | Windows 11 + Docker Desktop WSL2 | `86.31 s` (< 180 s NM-1 limit) |
+| Runtime image size | `docker image inspect bondpx` | `bondpx:latest` (`python:3.12-slim-bookworm`) |
 
 ## 7. Release and freeze procedure
 See IMPLEMENTATION_PLAN T-1006. Tag `submission`, verify the SHA on GitHub, and make no pushes after Sun 06 Dec 17:00 IST (our own cutoff is 16:00).

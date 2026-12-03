@@ -1,0 +1,36 @@
+use crate::pricer::PriceWithDerivatives;
+
+#[derive(Debug, Clone, Copy)]
+pub struct RiskMetrics {
+    pub macaulay_duration: f64,
+    pub modified_duration: f64,
+    pub convexity: f64,
+    pub dv01: f64,
+    pub yield_elasticity: f64,
+}
+
+/// Compute analytic risk measures from `PriceWithDerivatives` (T-409).
+pub fn compute_risk_metrics(
+    res: &PriceWithDerivatives,
+    ytm: f64,
+    yield_freq: i32,
+    outstanding_notional: f64,
+) -> RiskMetrics {
+    let f = yield_freq as f64;
+    let mac = res.macaulay_duration;
+    let mod_dur = mac / (1.0 + ytm / f);
+    let conv = if res.dirty_price > 0.0 {
+        res.d2p_dy2 / res.dirty_price
+    } else {
+        0.0
+    };
+    let dv01 = -res.dp_dy * 0.0001 * (outstanding_notional / 100.0);
+    let elasticity = -mod_dur * ytm;
+    RiskMetrics {
+        macaulay_duration: mac,
+        modified_duration: mod_dur,
+        convexity: conv,
+        dv01,
+        yield_elasticity: elasticity,
+    }
+}

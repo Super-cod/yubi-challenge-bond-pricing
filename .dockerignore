@@ -1,0 +1,11 @@
+.git
+target/
+.venv/
+out/
+benchmarks/*.json
+**/__pycache__
+docs/
+.env*
+.agents/
+*.md
+!README.md

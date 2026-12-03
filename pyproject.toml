@@ -1,0 +1,80 @@
+[build-system]
+requires = ["maturin==1.8.3"]
+build-backend = "maturin"
+
+[project]
+name = "bondpx"
+version = "0.1.0"
+description = "Deterministic, high-precision bond pricing engine (Python + Rust PyO3)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi==0.115.12",
+    "numpy==2.2.4",
+    "orjson==3.10.16",
+    "pydantic==2.11.3",
+    "typer==0.15.2",
+    "uvicorn==0.34.0",
+]
+
+[project.scripts]
+bondpx = "bondpx.cli:app"
+
+[dependency-groups]
+dev = [
+    "httpx==0.28.1",
+    "hypothesis==6.131.0",
+    "maturin==1.8.3",
+    "mypy==1.15.0",
+    "pip-audit==2.9.0",
+    "pytest==8.3.5",
+    "pytest-cov==6.1.1",
+    "pytest-timeout==2.3.1",
+    "QuantLib==1.37",
+    "ruff==0.11.5",
+]
+
+[tool.maturin]
+manifest-path = "src/bondpx_core/Cargo.toml"
+python-source = "src"
+module-name = "bondpx._core"
+features = ["pyo3/extension-module"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+packages = ["bondpx"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-m 'not perf and not slow'"
+timeout = 60
+markers = [
+    "golden: golden reference tests (ISDA, QuantLib)",
+    "property: Hypothesis property-based tests",
+    "parity: Python vs Rust parity tests",
+    "invariant: financial invariant tests",
+    "api: FastAPI endpoint tests",
+    "e2e: end-to-end CLI/Docker tests",
+    "perf: performance benchmark tests",
+    "slow: long-running stress tests",
+]
+
+[tool.coverage.run]
+source = ["bondpx"]
+
+[tool.coverage.paths]
+source = [
+    "src/bondpx",
+    "*/site-packages/bondpx",
+]

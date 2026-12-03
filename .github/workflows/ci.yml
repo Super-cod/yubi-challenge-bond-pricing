@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: astral-sh/setup-uv@a878f46d3d6435e1831098a3b2a5a0554471d91a
+      - uses: dtolnay/rust-toolchain@stable
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run mypy src/bondpx
+      - run: cargo test --manifest-path src/bondpx_core/Cargo.toml --locked
+      - run: cargo clippy --manifest-path src/bondpx_core/Cargo.toml -- -D warnings
+      - run: uv run maturin develop --release
+      - name: Run full test suite with Rust required
+        env:
+          BONDPX_REQUIRE_RUST: "1"
+          HYPOTHESIS_PROFILE: ci
+        run: uv run pytest -q
+      - name: Dependency audit
+        run: uv run pip-audit

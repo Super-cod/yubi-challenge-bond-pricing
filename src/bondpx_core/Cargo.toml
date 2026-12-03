@@ -1,0 +1,16 @@
+[package]
+name = "bondpx_core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "bondpx_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = "=0.24.2"
+numpy = "=0.24.0"
+rayon = "=1.10.0"
+
+[dev-dependencies]
+proptest = "=1.6.0"
