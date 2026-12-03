@@ -9,9 +9,9 @@ description = "Deterministic, high-precision bond pricing engine (Python + Rust 
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "fastapi==0.115.12",
+    "fastapi==0.135.3",
     "numpy==2.2.4",
-    "orjson==3.10.16",
+    "orjson==3.11.8",
     "pydantic==2.11.3",
     "typer==0.15.2",
     "uvicorn==0.34.0",
@@ -27,7 +27,7 @@ dev = [
     "maturin==1.8.3",
     "mypy==1.15.0",
     "pip-audit==2.9.0",
-    "pytest==8.3.5",
+    "pytest==9.0.3",
     "pytest-cov==6.1.1",
     "pytest-timeout==2.3.1",
     "QuantLib==1.37",
