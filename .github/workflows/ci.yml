@@ -15,8 +15,14 @@ jobs:
       - run: uv sync --frozen
       - run: uv run ruff check .
       - run: uv run mypy src/bondpx
-      - run: cargo test --manifest-path src/bondpx_core/Cargo.toml --locked
-      - run: cargo clippy --manifest-path src/bondpx_core/Cargo.toml -- -D warnings
+      - name: Run Rust unit tests
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/.venv/bin/python
+        run: cargo test --manifest-path src/bondpx_core/Cargo.toml --locked
+      - name: Run Rust clippy
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/.venv/bin/python
+        run: cargo clippy --manifest-path src/bondpx_core/Cargo.toml -- -D warnings
       - run: uv run maturin develop --release
       - name: Run full test suite with Rust required
         env:
