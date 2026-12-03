@@ -7,11 +7,7 @@ from scripts.gen_codes import render_codes_rs
 
 def test_codes_rs_in_sync() -> None:
     codes_path = (
-        Path(__file__).resolve().parent.parent.parent
-        / "src"
-        / "bondpx_core"
-        / "src"
-        / "codes.rs"
+        Path(__file__).resolve().parent.parent.parent / "src" / "bondpx_core" / "src" / "codes.rs"
     )
     assert codes_path.exists(), "codes.rs not generated; run scripts/gen_codes.py"
     expected = render_codes_rs()

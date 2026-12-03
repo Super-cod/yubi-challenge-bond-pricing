@@ -12,7 +12,7 @@ from bondpx.errors import ConventionError
 def test_weekday_from_serial() -> None:
     assert weekday_from_serial(to_serial(date(2026, 1, 26))) == 0  # Mon
     assert weekday_from_serial(to_serial(date(2026, 1, 31))) == 5  # Sat
-    assert weekday_from_serial(to_serial(date(2026, 2, 1))) == 6   # Sun
+    assert weekday_from_serial(to_serial(date(2026, 2, 1))) == 6  # Sun
 
 
 def test_add_business_days_and_holidays() -> None:

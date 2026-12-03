@@ -13,16 +13,15 @@ pub struct RiskMetrics {
 pub fn compute_risk_metrics(
     res: &PriceWithDerivatives,
     ytm: f64,
-    yield_freq: i32,
     outstanding_notional: f64,
 ) -> RiskMetrics {
-    let f = yield_freq as f64;
+    // Modified duration = -(dP/dy)/P. Valid for every discounting branch (periodic, YF-compound,
+    // simple last period); `Mac / (1 + y/f)` is only correct for periodic compounding.
     let mac = res.macaulay_duration;
-    let mod_dur = mac / (1.0 + ytm / f);
-    let conv = if res.dirty_price > 0.0 {
-        res.d2p_dy2 / res.dirty_price
+    let (mod_dur, conv) = if res.dirty_price > 0.0 {
+        (-res.dp_dy / res.dirty_price, res.d2p_dy2 / res.dirty_price)
     } else {
-        0.0
+        (0.0, 0.0)
     };
     let dv01 = -res.dp_dy * 0.0001 * (outstanding_notional / 100.0);
     let elasticity = -mod_dur * ytm;

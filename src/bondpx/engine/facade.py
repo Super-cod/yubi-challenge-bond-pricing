@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import math
 import os
 import platform
 import time
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 
 from bondpx.analytics.elasticity import estimate_demand_elasticity
 from bondpx.config import load_config
 from bondpx.conventions.calendar import Calendar
-from bondpx.engine.backend import PythonBatchBackend, RustBatchBackend
-from bondpx.errors import ValidationError
+from bondpx.curves.curve import ZeroCurve, build_curve
+from bondpx.engine.backend import (
+    PythonBatchBackend,
+    build_cashflow_table,
+    price_portfolio,
+    resolve_backend,
+)
+from bondpx.errors import BondPxError, ValidationError
 from bondpx.io.loaders import (
     load_calendars,
     load_market_snapshot,
@@ -28,8 +37,9 @@ from bondpx.io.writers import (
 )
 from bondpx.logging_config import configure_logging
 from bondpx.models.enums import ResultStatus
-from bondpx.models.market import Quote
+from bondpx.models.market import MarketSnapshot, Quote
 from bondpx.models.results import PricingResult, RunReport
+from bondpx.models.termsheet import TermSheet
 from bondpx.version import __version__
 
 
@@ -39,6 +49,86 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+_PARITY_SAMPLE = 200
+_PARITY_TOL = 1e-8
+
+
+class ParityError(BondPxError):
+    """Rust and Python backends disagreed on the self-parity sample."""
+
+    code = "E_INTERNAL"
+
+
+def index_quotes(quotes: Iterable[Quote]) -> tuple[dict[str, Quote], frozenset[str]]:
+    """Index quotes by bond; bonds with more than one quote are reported, not silently picked."""
+    by_id: dict[str, Quote] = {}
+    dups: set[str] = set()
+    for q in quotes:
+        if q.bond_id in by_id:
+            dups.add(q.bond_id)
+        else:
+            by_id[q.bond_id] = q
+    return by_id, frozenset(dups)
+
+
+def duplicate_quote_error(r: PricingResult) -> PricingResult:
+    return PricingResult(
+        bond_id=r.bond_id,
+        status=ResultStatus.ERROR,
+        error_code="E_VALIDATION",
+        error_message="More than one quote supplied for this bond_id",
+        backend=r.backend,
+    )
+
+
+def build_curves(market: MarketSnapshot, logger: logging.Logger) -> dict[str, ZeroCurve]:
+    """Build every market curve. A curve that fails to build is left out (and logged);
+    bonds quoting it then fail with E_MARKET_CURVE instead of the whole run failing."""
+    curves: dict[str, ZeroCurve] = {}
+    for spec in market.curves:
+        try:
+            curves[spec.curve_id] = build_curve(spec, market.as_of)
+        except BondPxError as exc:
+            logger.warning(
+                "Curve build failed",
+                extra={"curve_id": spec.curve_id, "error": exc.message},
+            )
+    return curves
+
+
+def _self_parity_check(
+    termsheets: list[TermSheet],
+    results: list[PricingResult],
+    quotes_by_id: dict[str, Quote],
+    calendars: dict[str, Calendar],
+    market: MarketSnapshot,
+    curves: dict[str, ZeroCurve],
+) -> None:
+    rust_rows = sorted(
+        (i for i, r in enumerate(results) if r.backend == "rust"),
+        key=lambda i: termsheets[i].bond_id,
+    )[:_PARITY_SAMPLE]
+    if not rust_rows:
+        return
+    py_res = PythonBatchBackend().price_batch(
+        [termsheets[i] for i in rust_rows],
+        quotes_by_id,
+        calendars,
+        market.as_of,
+        market.settlement_date,
+        curves,
+    )
+    fields = ("clean_price", "dirty_price", "accrued_interest", "ytm", "modified_duration")
+    for i, p in zip(rust_rows, py_res, strict=True):
+        r = results[i]
+        if r.status != p.status or r.error_code != p.error_code:
+            raise ParityError(f"Self-parity status mismatch for {r.bond_id}")
+        for name in fields:
+            a, b = getattr(r, name), getattr(p, name)
+            if (math.isnan(a) != math.isnan(b)) or abs(a - b) > _PARITY_TOL:
+                raise ParityError(f"Self-parity mismatch for {r.bond_id}.{name}: {a} vs {b}")
 
 
 def run_pipeline(
@@ -74,70 +164,50 @@ def run_pipeline(
     input_sha = _sha256_file(ts_path)
     run_id = input_sha[:16]
 
-    quotes_by_id: dict[str, Quote] = {}
-    for q in market.quotes:
-        if q.bond_id not in quotes_by_id:
-            quotes_by_id[q.bond_id] = q
+    quotes_by_id, dup_quote_ids = index_quotes(market.quotes)
+    curves = build_curves(market, logger)
 
-    chosen_backend = backend if backend != "auto" else cfg.backend
-    rust_avail = False
-    try:
-        from bondpx import _core as _rust_check  # type: ignore[attr-defined]
+    chosen_backend = resolve_backend(backend if backend != "auto" else cfg.backend)
+    valid_results = price_portfolio(
+        load_res.valid,
+        quotes_by_id,
+        calendars,
+        market.as_of,
+        market.settlement_date,
+        curves,
+        chosen_backend,
+    )
 
-        _ = _rust_check.price_batch
-        rust_avail = True
-    except (ImportError, AttributeError):
-        rust_avail = False
-
-    if chosen_backend == "auto":
-        chosen_backend = "rust" if rust_avail else "python"
-
-    py_backend = PythonBatchBackend()
+    # Self-parity check (T-505): re-price a deterministic sample of Rust-priced rows with the
+    # Python reference core and fail the run if the backends disagree.
     if chosen_backend == "rust":
-        rs_backend = RustBatchBackend()
-        rs_idx = [i for i, ts in enumerate(load_res.valid) if not ts.calls]
-        py_idx = [i for i, ts in enumerate(load_res.valid) if ts.calls]
-        merged: list[PricingResult | None] = [None] * len(load_res.valid)
-        if rs_idx:
-            rs_ts = [load_res.valid[i] for i in rs_idx]
-            rs_res, _ = rs_backend.price_batch(
-                rs_ts, quotes_by_id, calendars, market.as_of, market.settlement_date
-            )
-            for orig_i, r in zip(rs_idx, rs_res, strict=True):
-                merged[orig_i] = r
-        all_cfs = []
-        if py_idx:
-            py_ts = [load_res.valid[i] for i in py_idx]
-            py_res, py_cfs = py_backend.price_batch(
-                py_ts, quotes_by_id, calendars, market.as_of, market.settlement_date
-            )
-            for orig_i, r in zip(py_idx, py_res, strict=True):
-                merged[orig_i] = r.model_copy(
-                    update={"warnings": tuple(sorted({*r.warnings, "W_BACKEND_FALLBACK"}))}
-                )
-            all_cfs.extend(py_cfs)
-        valid_results = [r for r in merged if r is not None]
-    else:
-        valid_results, all_cfs = py_backend.price_batch(
-            load_res.valid,
-            quotes_by_id,
-            calendars,
-            market.as_of,
-            market.settlement_date,
-        )
+        _self_parity_check(load_res.valid, valid_results, quotes_by_id, calendars, market, curves)
 
-    err_results = [
-        PricingResult(
-            bond_id=e.bond_id or f"ROW_{e.row_no}",
-            status=ResultStatus.ERROR,
-            error_code="E_VALIDATION",
-            error_message=f"{e.field}: {e.message}",
-            backend="python",
+    valid_results = [
+        duplicate_quote_error(r) if r.bond_id in dup_quote_ids else r for r in valid_results
+    ]
+
+    # Results (valid and rejected rows) in original input-row order.
+    keyed: list[tuple[int, PricingResult]] = list(
+        zip(load_res.valid_rows, valid_results, strict=True)
+    )
+    keyed += [
+        (
+            e.row_no,
+            PricingResult(
+                bond_id=e.bond_id or f"ROW_{e.row_no}",
+                status=ResultStatus.ERROR,
+                error_code="E_VALIDATION",
+                error_message=f"{e.field}: {e.message}",
+                backend="python",
+            ),
         )
         for e in load_res.errors
     ]
-    all_results = valid_results + err_results
+    keyed.sort(key=lambda kv: kv[0])
+    all_results = [r for _, r in keyed]
     t3 = time.perf_counter()
+    all_cfs = build_cashflow_table(load_res.valid, calendars)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     results_path = out_dir / "results.csv"

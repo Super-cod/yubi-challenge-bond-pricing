@@ -110,8 +110,7 @@ def _generate_forward(
     last_boundary = dates[-1]
     if last_boundary == maturity:
         return [
-            (dates[i], dates[i + 1], dates[i], dates[i + 1], False)
-            for i in range(len(dates) - 1)
+            (dates[i], dates[i + 1], dates[i], dates[i + 1], False) for i in range(len(dates) - 1)
         ]
 
     periods: list[tuple[date, date, date, date, bool]] = []

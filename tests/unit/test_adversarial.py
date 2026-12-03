@@ -34,12 +34,13 @@ def test_settled_after_maturity_and_missing_quote_per_row_errors(
         "OK1": Quote(bond_id="OK1", kind=QuoteKind.YIELD, value=0.07),
         "MAT": Quote(bond_id="MAT", kind=QuoteKind.YIELD, value=0.07),
     }
-    res, _ = backend_cls().price_batch(
+    res = backend_cls().price_batch(
         [ts_ok, ts_mat, ts_noq],
         quotes,
         {"WEEKENDS_ONLY": Calendar()},
         date(2026, 12, 4),
         None,
+        {},
     )
     assert [r.status for r in res] == [ResultStatus.OK, ResultStatus.ERROR, ResultStatus.ERROR]
     assert res[1].error_code == "E_SETTLED_AFTER_MATURITY"

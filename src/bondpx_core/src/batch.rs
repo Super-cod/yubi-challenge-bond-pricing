@@ -189,15 +189,17 @@ fn price_one(inp: &BatchInput<'_>, i: usize) -> Result<BondRowOut, CoreError> {
             (c, q_val, y)
         }
         QuoteKind::ZSpread => {
-            let y = 0.068 + q_val;
-            warnings_mask |= 1u32 << (WarningBit::WNoParCurve as u32);
-            let p = price_and_derivatives(freq, dc, yield_conv, y_freq, lps, &acc, &periods, &cfs, y)?;
-            (p.clean_price, p.dirty_price, y)
+            // Curve pricing is not implemented in the Rust core; the Python facade routes
+            // Z_SPREAD rows to the Python curve engine. Never price them off a made-up curve.
+            return Err(CoreError::new(
+                ErrorCode::EMarketCurve,
+                "Z_SPREAD quotes require the curve engine (not available in the Rust core)",
+            ));
         }
     };
 
     let pd = price_and_derivatives(freq, dc, yield_conv, y_freq, lps, &acc, &periods, &cfs, ytm)?;
-    let risk = compute_risk_metrics(&pd, ytm, y_freq, acc.outstanding_notional);
+    let risk = compute_risk_metrics(&pd, ytm, acc.outstanding_notional);
 
     Ok(BondRowOut {
         status: ResultStatus::Ok as i32,

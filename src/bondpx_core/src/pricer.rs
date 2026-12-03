@@ -1,5 +1,6 @@
 use crate::cashflow::{AccruedInfo, Cashflow};
 use crate::codes::{DayCount, ErrorCode, YieldConvention};
+use crate::date::add_months;
 use crate::daycount::year_fraction;
 use crate::error::CoreError;
 use crate::schedule::Period;
@@ -29,7 +30,6 @@ fn discount_exponents(
     let mut items = Vec::with_capacity(cashflows.len() - cur_idx);
 
     if yield_conv == YieldConvention::YfCompound || freq == 0 {
-        let yf_freq = if freq > 0 { freq } else { 1 };
         for idx in cur_idx..cashflows.len() {
             let cf = cashflows[idx];
             let p = periods[idx];
@@ -41,12 +41,20 @@ fn discount_exponents(
             if cf.pay_date <= settle || amt == 0.0 {
                 continue;
             }
+            // A zero has no coupon periods: its schedule "reference period" is its whole life,
+            // which ACT/ACT ICMA would count as one year. Use notional annual reference
+            // periods ending at maturity instead (mirrors pricer.py).
+            let (ref_start, ref_end, yf_freq) = if freq == 0 {
+                (add_months(p.acc_end, -12, false), p.acc_end, 1)
+            } else {
+                (p.ref_start, p.ref_end, freq)
+            };
             let t_years = year_fraction(
                 settle,
                 p.acc_end,
                 dc,
-                Some(p.ref_start),
-                Some(p.ref_end),
+                Some(ref_start),
+                Some(ref_end),
                 Some(yf_freq),
                 idx == cashflows.len() - 1,
             )?;
@@ -55,30 +63,14 @@ fn discount_exponents(
         return Ok(items);
     }
 
-    let p0 = periods[cur_idx];
-    let is_mat0 = cur_idx == cashflows.len() - 1;
-    let yf_full = year_fraction(
-        p0.acc_start,
-        p0.acc_end,
-        dc,
-        Some(p0.ref_start),
-        Some(p0.ref_end),
-        Some(freq),
-        is_mat0,
-    )?;
-    let yf_rem = year_fraction(
-        settle.max(p0.acc_start),
-        p0.acc_end,
-        dc,
-        Some(p0.ref_start),
-        Some(p0.ref_end),
-        Some(freq),
-        is_mat0,
-    )?;
-    let w = if yf_full > 0.0 { yf_rem / yf_full } else { 0.0 };
+    // STREET: exponents counted in regular reference periods (mirrors pricer.py).
     let step_ratio = f / (freq as f64);
-
-    for (offset, idx) in (cur_idx..cashflows.len()).enumerate() {
+    let n = cashflows.len();
+    let mut e = 0.0;
+    for idx in cur_idx..n {
+        let p = periods[idx];
+        let start = if idx == cur_idx { settle.max(p.acc_start) } else { p.acc_start };
+        e += periods_in_reference_units(freq, dc, &p, start, idx == n - 1)?;
         let cf = cashflows[idx];
         let amt = if idx == cur_idx && accrued.is_ex_coupon {
             cf.principal_amount
@@ -88,10 +80,41 @@ fn discount_exponents(
         if cf.pay_date <= settle || amt == 0.0 {
             continue;
         }
-        let m = (w + (offset as f64)) * step_ratio;
-        items.push((amt * scale, m));
+        items.push((amt * scale, e * step_ratio));
     }
     Ok(items)
+}
+
+/// Length of `[start, p.acc_end]` in units of the period's regular reference period.
+fn periods_in_reference_units(
+    freq: i32,
+    dc: DayCount,
+    p: &Period,
+    start: i32,
+    is_last: bool,
+) -> Result<f64, CoreError> {
+    let yf_ref = year_fraction(
+        p.ref_start,
+        p.ref_end,
+        dc,
+        Some(p.ref_start),
+        Some(p.ref_end),
+        Some(freq),
+        false,
+    )?;
+    if yf_ref <= 0.0 {
+        return Ok(0.0);
+    }
+    let yf_part = year_fraction(
+        start,
+        p.acc_end,
+        dc,
+        Some(p.ref_start),
+        Some(p.ref_end),
+        Some(freq),
+        is_last,
+    )?;
+    Ok(yf_part / yf_ref)
 }
 
 /// Compute dirty/clean price, analytic derivatives, and Macaulay duration (T-407).

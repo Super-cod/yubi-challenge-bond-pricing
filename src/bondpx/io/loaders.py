@@ -5,14 +5,14 @@ from __future__ import annotations
 import csv
 import json
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError as PydanticValidationError
 
-from bondpx.errors import MarketCurveError, ValidationError
+from bondpx.errors import BondPxError, MarketCurveError, ValidationError
 from bondpx.models.enums import (
     BDC,
     CurveType,
@@ -44,6 +44,7 @@ class RowError:
 class LoadResult:
     valid: list[TermSheet]
     errors: list[RowError]
+    valid_rows: list[int] = field(default_factory=list)  # input row number of each valid item
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +192,7 @@ def load_termsheets(
     dup_ids = {bid for bid, cnt in id_counts.items() if cnt > 1}
 
     valid: list[TermSheet] = []
+    valid_rows: list[int] = []
     for row_no, bid, coerced in raw_items:
         if bid in dup_ids:
             errors.append(RowError(row_no, bid, "bond_id", f"Duplicate bond_id: {bid!r}"))
@@ -199,8 +201,8 @@ def load_termsheets(
             ts = TermSheet.model_validate(coerced)
         except PydanticValidationError as exc:
             first = exc.errors()[0]
-            field = ".".join(str(p) for p in first.get("loc", ())) or "model"
-            errors.append(RowError(row_no, bid, field, first.get("msg", str(exc))))
+            loc = ".".join(str(p) for p in first.get("loc", ())) or "model"
+            errors.append(RowError(row_no, bid, loc, first.get("msg", str(exc))))
             continue
         if ts.calendar not in known_calendars:
             errors.append(
@@ -208,8 +210,9 @@ def load_termsheets(
             )
             continue
         valid.append(ts)
+        valid_rows.append(row_no)
 
-    return LoadResult(valid=valid, errors=errors)
+    return LoadResult(valid=valid, errors=errors, valid_rows=valid_rows)
 
 
 def load_calendars(
@@ -259,7 +262,26 @@ def load_calendars(
 def load_market_snapshot(path: Path, *, max_input_mb: int = 2048) -> MarketSnapshot:
     """Load and validate `market.json`."""
     _check_file_size(path, max_input_mb)
-    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    return parse_market_snapshot(json.loads(path.read_text(encoding="utf-8-sig")))
+
+
+def parse_market_snapshot(raw: Any) -> MarketSnapshot:
+    """Validate a market snapshot given as decoded JSON (file loader and REST API).
+
+    Malformed structure (missing keys, bad enum names, wrong types) raises
+    `ValidationError`, never a bare `KeyError`/`TypeError`.
+    """
+    try:
+        return _parse_market_snapshot(raw)
+    except BondPxError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ValidationError(f"Invalid market snapshot: {type(exc).__name__}: {exc}") from exc
+
+
+def _parse_market_snapshot(raw: Any) -> MarketSnapshot:
+    if not isinstance(raw, dict):
+        raise ValidationError("Market snapshot must be a JSON object")
     as_of = date.fromisoformat(raw["as_of"])
     settle_raw = raw.get("settlement_date")
     settlement_date = date.fromisoformat(settle_raw) if settle_raw else None
@@ -278,6 +300,8 @@ def load_market_snapshot(path: Path, *, max_input_mb: int = 2048) -> MarketSnaps
             pillars=pillars,
             interpolation=interp,
         )
+        if spec.curve_id in curve_ids:
+            raise ValidationError(f"Duplicate curve_id {spec.curve_id!r} in market snapshot")
         curves.append(spec)
         curve_ids.add(spec.curve_id)
 
@@ -289,9 +313,9 @@ def load_market_snapshot(path: Path, *, max_input_mb: int = 2048) -> MarketSnaps
             value=float(q["value"]),
             curve_id=q.get("curve_id"),
         )
-        if quote.kind == QuoteKind.Z_SPREAD and quote.curve_id not in curve_ids:
+        if quote.curve_id is not None and quote.curve_id not in curve_ids:
             raise MarketCurveError(
-                f"Z_SPREAD quote for {quote.bond_id} references unknown curve {quote.curve_id!r}"
+                f"Quote for {quote.bond_id} references unknown curve {quote.curve_id!r}"
             )
         quotes.append(quote)
 

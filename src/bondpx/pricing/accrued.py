@@ -9,7 +9,7 @@ from bondpx.conventions.bdc import adjust
 from bondpx.conventions.calendar import Calendar
 from bondpx.conventions.dates import from_serial, to_serial
 from bondpx.conventions.daycount import year_fraction
-from bondpx.errors import SettledAfterMaturityError
+from bondpx.errors import SettledAfterMaturityError, ValidationError
 from bondpx.models.enums import BDC
 from bondpx.models.results import Cashflow, Period
 from bondpx.models.termsheet import TermSheet
@@ -55,14 +55,12 @@ def compute_accrued(
         )
 
     if settlement_date < ts.issue_date:
-        return AccruedInfo(
-            settlement_date=settlement_date,
-            outstanding_notional=out_notional,
-            accrued_per_100=0.0,
-            is_ex_coupon=False,
-            current_period_idx=0 if periods else None,
-            prev_coupon_date=None,
-            next_coupon_date=periods[0].pay_date if periods else None,
+        # When-issued settlement is out of scope (PROJECT_ANALYSIS A7): pricing it as if
+        # settled on the issue date would silently ignore the pre-issue discounting period.
+        raise ValidationError(
+            f"Settlement date {settlement_date} is before issue date {ts.issue_date} "
+            "(pre-issue settlement unsupported)",
+            context={"bond_id": ts.bond_id},
         )
 
     cur_idx: int | None = None

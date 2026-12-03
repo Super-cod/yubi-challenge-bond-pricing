@@ -55,7 +55,9 @@ fn brent_solve<F: Fn(f64) -> Result<f64, CoreError>>(
 
         if e.abs() >= tol1 && fa.abs() > fb.abs() {
             let s = fb / fa;
-            let (mut p, mut q) = if (a - c).abs() < f64::EPSILON {
+            // Exact comparison mirrors solver.py (`a == c`) so both backends take identical steps.
+            #[allow(clippy::float_cmp)]
+            let (mut p, mut q) = if a == c {
                 (2.0 * xm * s, 1.0 - s)
             } else {
                 let q_ = fa / fc;
@@ -122,7 +124,7 @@ pub fn solve_yield_from_dirty_price(
 
     let f = yield_freq as f64;
     let lo = (-0.99 * f + 1e-6).max(-0.5);
-    let hi = 2.0;
+    let hi = 5.0; // 500%: SYSTEM_ARCHITECTURE §3.8 bracket
 
     let mut y = if coupon_rate > 0.0 { coupon_rate } else { 0.07 };
     for _ in 0..50 {

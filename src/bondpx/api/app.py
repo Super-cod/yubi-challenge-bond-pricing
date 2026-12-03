@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import math
 import re
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -15,6 +17,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 
 from bondpx.analytics.elasticity import estimate_demand_elasticity
+from bondpx.analytics.spreads import compute_spreads, dirty_price_on_curve, remaining_flows
 from bondpx.api.errors import problem_response, register_exception_handlers
 from bondpx.api.schemas import (
     BatchPriceRequest,
@@ -31,20 +34,59 @@ from bondpx.api.schemas import (
 )
 from bondpx.config import load_config
 from bondpx.conventions.calendar import Calendar
-from bondpx.engine.backend import PythonBatchBackend
-from bondpx.io.loaders import TradeRecord, _coerce_json_termsheet
-from bondpx.models.enums import QuoteKind, ResultStatus
-from bondpx.models.market import CalendarSpec, Quote
+from bondpx.curves.curve import ZeroCurve, bootstrap_par_curve, build_curve
+from bondpx.engine.backend import price_portfolio, resolve_backend
+from bondpx.engine.facade import build_curves, duplicate_quote_error, index_quotes
+from bondpx.errors import ValidationError
+from bondpx.io.loaders import TradeRecord, _coerce_json_termsheet, parse_market_snapshot
+from bondpx.models.enums import ResultStatus
+from bondpx.models.market import CalendarSpec
+from bondpx.models.results import Cashflow, Period
 from bondpx.models.termsheet import TermSheet
-from bondpx.pricing.accrued import compute_accrued
+from bondpx.pricing.accrued import AccruedInfo, compute_accrued
+from bondpx.pricing.callable import yield_to_worst
 from bondpx.pricing.cashflows import build_cashflows
 from bondpx.pricing.pricer import price_from_yield
 from bondpx.pricing.risk import compute_risk_metrics
-from bondpx.pricing.solver import solve_yield_from_dirty_price
+from bondpx.pricing.solver import solve_yield_detailed, solve_yield_from_dirty_price
 from bondpx.schedule.generator import generate_schedule
 from bondpx.version import __version__
 
 _REQ_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+_BUMP = 1e-4  # 1 bp, for effective duration/convexity
+_PYTHON_BATCH_CAP = 10_000  # the Python core holds the GIL (SYSTEM_ARCHITECTURE §5.2)
+_CURVE_ORIGIN = date(1970, 1, 1)
+
+
+@dataclass(frozen=True, slots=True)
+class _Bond:
+    ts: TermSheet
+    periods: list[Period]
+    cfs: list[Cashflow]
+    acc: AccruedInfo
+
+
+def _iso(d: date | None) -> str | None:
+    return d.isoformat() if d is not None else None
+
+
+def _prepare(inp: TermSheetInput, calendars: dict[str, CalendarInput], settle: date) -> _Bond:
+    ts = _to_termsheet(inp)
+    cals = _to_calendars(calendars)
+    cal = cals.get(ts.calendar, cals["WEEKENDS_ONLY"])
+    periods = generate_schedule(ts, cal)
+    cfs = build_cashflows(ts, cal, periods)
+    return _Bond(ts, periods, cfs, compute_accrued(ts, settle, cal, periods, cfs))
+
+
+def _curve_from(raw: dict[str, Any], default_as_of: date) -> ZeroCurve:
+    """Build a curve from a request; curve times run from `as_of` (default: settlement)."""
+    try:
+        as_of = date.fromisoformat(str(raw["as_of"])) if raw.get("as_of") else default_as_of
+        spec = to_curve_spec({k: v for k, v in raw.items() if k != "as_of"})
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValidationError(f"Invalid curve: {type(exc).__name__}: {exc}") from exc
+    return build_curve(spec, as_of)
 
 
 def _to_termsheet(inp: TermSheetInput) -> TermSheet:
@@ -77,8 +119,9 @@ def create_app() -> FastAPI:
 
         # Streamed body size limit
         max_bytes = cfg.max_body_mb * 1024 * 1024
-        content_len = request.headers.get("content-length")
-        if content_len is not None and int(content_len) > max_bytes:
+        content_len = request.headers.get("content-length", "")
+        declared = int(content_len) if content_len.isdigit() else None
+        if declared is not None and declared > max_bytes:
             resp = problem_response(
                 status=413,
                 title="Payload Too Large",
@@ -163,55 +206,68 @@ def create_app() -> FastAPI:
 
     @app.post("/v1/price")
     def price(req: PriceRequest) -> dict[str, Any]:
-        ts = _to_termsheet(req.termsheet)
-        cals = _to_calendars(req.calendars)
-        cal = cals.get(ts.calendar, cals["WEEKENDS_ONLY"])
-        periods = generate_schedule(ts, cal)
-        cfs = build_cashflows(ts, cal, periods)
-        acc = compute_accrued(ts, req.settlement_date, cal, periods, cfs)
-        y = req.yield_value if req.yield_value is not None else (0.068 + (req.z_spread or 0.0))
-        clean, dirty = price_from_yield(ts, acc, periods, cfs, y)
+        bond = _prepare(req.termsheet, req.calendars, req.settlement_date)
+        if req.yield_value is not None:
+            clean, dirty = price_from_yield(
+                bond.ts, bond.acc, bond.periods, bond.cfs, req.yield_value
+            )
+        else:
+            assert req.curve is not None  # enforced by PriceRequest validation
+            curve = _curve_from(req.curve, req.settlement_date)
+            dirty = dirty_price_on_curve(
+                remaining_flows(bond.acc, bond.cfs), req.settlement_date, curve, req.z_spread or 0.0
+            )
+            clean = dirty - bond.acc.accrued_per_100
         return {
-            "bond_id": ts.bond_id,
+            "bond_id": bond.ts.bond_id,
             "settlement_date": req.settlement_date.isoformat(),
             "clean_price": clean,
             "dirty_price": dirty,
-            "accrued_interest": acc.accrued_per_100,
-            "prev_coupon_date": acc.prev_coupon_date.isoformat() if acc.prev_coupon_date else None,
-            "next_coupon_date": acc.next_coupon_date.isoformat() if acc.next_coupon_date else None,
+            "accrued_interest": bond.acc.accrued_per_100,
+            "prev_coupon_date": _iso(bond.acc.prev_coupon_date),
+            "next_coupon_date": _iso(bond.acc.next_coupon_date),
             "backend": "python",
         }
 
     @app.post("/v1/yield")
     def yield_from_price(req: YieldRequest) -> dict[str, Any]:
-        ts = _to_termsheet(req.termsheet)
-        cals = _to_calendars(req.calendars)
-        cal = cals.get(ts.calendar, cals["WEEKENDS_ONLY"])
-        periods = generate_schedule(ts, cal)
-        cfs = build_cashflows(ts, cal, periods)
-        acc = compute_accrued(ts, req.settlement_date, cal, periods, cfs)
-        dirty = req.price if req.price_type == "DIRTY" else req.price + acc.accrued_per_100
-        ytm = solve_yield_from_dirty_price(ts, acc, periods, cfs, dirty)
+        bond = _prepare(req.termsheet, req.calendars, req.settlement_date)
+        dirty = req.price if req.price_type == "DIRTY" else req.price + bond.acc.accrued_per_100
+        sol = solve_yield_detailed(bond.ts, bond.acc, bond.periods, bond.cfs, dirty)
+        ytw = yield_to_worst(bond.ts, bond.acc, bond.periods, bond.cfs, dirty, sol.ytm)
         return {
-            "bond_id": ts.bond_id,
-            "ytm": ytm,
-            "ytw": ytm,
-            "ytw_date": ts.maturity_date.isoformat(),
-            "yield_to_calls": [],
-            "iterations": 0,
-            "method": "NEWTON",
+            "bond_id": bond.ts.bond_id,
+            "ytm": sol.ytm,
+            "ytw": ytw.ytw,
+            "ytw_date": ytw.ytw_date.isoformat(),
+            "yield_to_calls": [{"date": d.isoformat(), "yield": y} for d, y in ytw.yield_to_calls],
+            "iterations": sol.iterations,
+            "method": sol.method,
         }
 
     @app.post("/v1/analytics")
     def analytics(req: PriceRequest) -> dict[str, Any]:
-        ts = _to_termsheet(req.termsheet)
-        cals = _to_calendars(req.calendars)
-        cal = cals.get(ts.calendar, cals["WEEKENDS_ONLY"])
-        periods = generate_schedule(ts, cal)
-        cfs = build_cashflows(ts, cal, periods)
-        acc = compute_accrued(ts, req.settlement_date, cal, periods, cfs)
-        y = req.yield_value if req.yield_value is not None else (0.068 + (req.z_spread or 0.0))
-        clean, dirty = price_from_yield(ts, acc, periods, cfs, y)
+        bond = _prepare(req.termsheet, req.calendars, req.settlement_date)
+        ts, acc, periods, cfs = bond.ts, bond.acc, bond.periods, bond.cfs
+        h = _BUMP
+
+        if req.yield_value is not None:
+            y = req.yield_value
+            clean, dirty = price_from_yield(ts, acc, periods, cfs, y)
+            p_dn = price_from_yield(ts, acc, periods, cfs, y - h)[1]
+            p_up = price_from_yield(ts, acc, periods, cfs, y + h)[1]
+        else:
+            assert req.curve is not None
+            curve = _curve_from(req.curve, req.settlement_date)
+            flows = remaining_flows(acc, cfs)
+            z = req.z_spread or 0.0
+            dirty = dirty_price_on_curve(flows, req.settlement_date, curve, z)
+            clean = dirty - acc.accrued_per_100
+            y = solve_yield_from_dirty_price(ts, acc, periods, cfs, dirty)
+            # Effective measures under a parallel shift of the zero curve.
+            p_dn = dirty_price_on_curve(flows, req.settlement_date, curve.shifted(-h), z)
+            p_up = dirty_price_on_curve(flows, req.settlement_date, curve.shifted(h), z)
+
         risk = compute_risk_metrics(ts, acc, periods, cfs, y)
         return {
             "clean_price": clean,
@@ -223,36 +279,40 @@ def create_app() -> FastAPI:
             "convexity": risk.convexity,
             "dv01": risk.dv01,
             "yield_elasticity": risk.yield_elasticity,
-            "effective_duration": risk.modified_duration,
-            "effective_convexity": risk.convexity,
+            "effective_duration": (p_dn - p_up) / (2.0 * h * dirty),
+            "effective_convexity": (p_dn + p_up - 2.0 * dirty) / (h * h * dirty),
         }
 
     @app.post("/v1/spreads")
     def spreads(req: SpreadsRequest) -> dict[str, Any]:
-        ts = _to_termsheet(req.termsheet)
-        curve = to_curve_spec(req.curve)
-        cals = _to_calendars(req.calendars)
-        cal = cals.get(ts.calendar, cals["WEEKENDS_ONLY"])
-        periods = generate_schedule(ts, cal)
-        cfs = build_cashflows(ts, cal, periods)
-        acc = compute_accrued(ts, req.settlement_date, cal, periods, cfs)
-        dirty = req.price if req.price_type == "DIRTY" else req.price + acc.accrued_per_100
-        ytm = solve_yield_from_dirty_price(ts, acc, periods, cfs, dirty)
-        bench = curve.pillars[-1].rate
+        bond = _prepare(req.termsheet, req.calendars, req.settlement_date)
+        curve = _curve_from(req.curve, req.settlement_date)
+        dirty = req.price if req.price_type == "DIRTY" else req.price + bond.acc.accrued_per_100
+        ytm = solve_yield_from_dirty_price(bond.ts, bond.acc, bond.periods, bond.cfs, dirty)
+        s = compute_spreads(
+            remaining_flows(bond.acc, bond.cfs),
+            req.settlement_date,
+            bond.ts.maturity_date,
+            curve,
+            dirty,
+            ytm,
+            bond.ts.effective_yield_frequency,
+        )
         return {
-            "z_spread": ytm - bench,
-            "g_spread": ytm - bench,
-            "i_spread": ytm - bench,
+            "z_spread": s.z_spread,
+            "g_spread": None if math.isnan(s.g_spread) else s.g_spread,
+            "i_spread": s.i_spread,
             "curve_id": curve.curve_id,
         }
 
     @app.post("/v1/batch/price")
     def batch_price(
         req: BatchPriceRequest,
-        backend: str = Query("auto"),
+        backend: str = Query("auto", pattern="^(auto|rust|python)$"),
     ) -> JSONResponse:
         cfg = load_config()
-        limit = 10_000 if backend == "python" else cfg.max_batch
+        chosen = resolve_backend(backend)
+        limit = min(_PYTHON_BATCH_CAP, cfg.max_batch) if chosen == "python" else cfg.max_batch
         if len(req.termsheets) > limit:
             return problem_response(
                 status=413,
@@ -263,21 +323,20 @@ def create_app() -> FastAPI:
 
         t0 = time.perf_counter()
         cals = _to_calendars(req.calendars)
-        as_of = date.fromisoformat(str(req.market["as_of"]))
-        settle_raw = req.market.get("settlement_date")
-        settle = date.fromisoformat(str(settle_raw)) if settle_raw else None
-        quotes_by_id: dict[str, Quote] = {}
-        for q in req.market.get("quotes", []):
-            quote = Quote(
-                bond_id=str(q["bond_id"]),
-                kind=QuoteKind[str(q["kind"])],
-                value=float(q["value"]),
-                curve_id=q.get("curve_id"),
-            )
-            quotes_by_id[quote.bond_id] = quote
-
+        market = parse_market_snapshot(req.market)
+        quotes_by_id, dup_ids = index_quotes(market.quotes)
+        curves = build_curves(market, logging.getLogger("bondpx.api"))
         ts_list = [_to_termsheet(t) for t in req.termsheets]
-        results, _ = PythonBatchBackend().price_batch(ts_list, quotes_by_id, cals, as_of, settle)
+        results = price_portfolio(
+            ts_list,
+            quotes_by_id,
+            cals,
+            market.as_of,
+            market.settlement_date,
+            curves,
+            chosen,
+        )
+        results = [duplicate_quote_error(r) if r.bond_id in dup_ids else r for r in results]
         dur_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
         serialized = []
@@ -290,9 +349,9 @@ def create_app() -> FastAPI:
             serialized.append(d)
 
         n_ok = sum(1 for r in results if r.status == ResultStatus.OK)
-        run_id = hashlib.sha256(
-            "|".join(t.bond_id for t in ts_list).encode("utf-8")
-        ).hexdigest()[:16]
+        run_id = hashlib.sha256("|".join(t.bond_id for t in ts_list).encode("utf-8")).hexdigest()[
+            :16
+        ]
         resp = JSONResponse(
             content={
                 "run_id": run_id,
@@ -307,16 +366,24 @@ def create_app() -> FastAPI:
 
     @app.post("/v1/curves/bootstrap")
     def bootstrap_curve(req: BootstrapCurveRequest) -> dict[str, Any]:
-        pillars = sorted(req.pillars, key=lambda p: p["tenor_years"])
-        out_pillars = [
+        spec = to_curve_spec(
             {
-                "t": p["tenor_years"],
-                "zero_rate": p["rate"],
-                "discount_factor": math.exp(-p["rate"] * p["tenor_years"]),
+                "curve_id": req.curve_id,
+                "type": req.type,
+                "pillars": req.pillars,
+                "interpolation": req.interpolation,
             }
-            for p in pillars
-        ]
-        return {"curve_id": req.curve_id, "pillars": out_pillars, "max_reprice_error": 0.0}
+        )
+        # Bootstrapping depends only on pillar tenors, not on the calendar date.
+        curve, max_err = bootstrap_par_curve(spec, _CURVE_ORIGIN)
+        return {
+            "curve_id": curve.curve_id,
+            "pillars": [
+                {"t": t, "zero_rate": z, "discount_factor": curve.df(t)}
+                for t, z in zip(curve.times, curve.zeros, strict=True)
+            ],
+            "max_reprice_error": max_err,
+        }
 
     @app.post("/v1/elasticity/demand")
     def demand_elasticity(req: DemandElasticityRequest) -> dict[str, Any]:

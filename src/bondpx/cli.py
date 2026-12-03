@@ -55,7 +55,8 @@ def cmd_bench(
     data: Annotated[Path, typer.Option("--data", help="Input data directory.")] = Path(
         "data/sample"
     ),
+    repeat: Annotated[int, typer.Option("--repeat", min=2, help="Timed runs per backend.")] = 5,
 ) -> None:
-    """Benchmark Python vs Rust batch pricing throughput."""
-    stats = run_benchmark(data)
+    """Benchmark Python vs Rust batch pricing throughput (mean, stdev, 95% CI)."""
+    stats = run_benchmark(data, repeat=repeat)
     typer.echo(json.dumps(stats, indent=2, sort_keys=True))

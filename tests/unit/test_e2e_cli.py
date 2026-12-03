@@ -13,9 +13,7 @@ def test_cli_gen_data_and_run_e2e(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     out_dir = tmp_path / "out"
 
-    r_gen = runner.invoke(
-        app, ["gen-data", "--seed", "7", "--count", "20", "--out", str(data_dir)]
-    )
+    r_gen = runner.invoke(app, ["gen-data", "--seed", "7", "--count", "20", "--out", str(data_dir)])
     assert r_gen.exit_code == 0
 
     r_run = runner.invoke(

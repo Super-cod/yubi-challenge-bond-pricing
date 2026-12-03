@@ -137,7 +137,7 @@ def year_fraction(
     if dc in (DayCount.THIRTY_360_US, DayCount.THIRTY_E_360, DayCount.THIRTY_E_360_ISDA):
         return _thirty_360_days(dt1, dt2, dc, is_maturity=is_maturity) / 360.0
 
-    days = (to_serial(dt2) - to_serial(dt1))
+    days = to_serial(dt2) - to_serial(dt1)
     if dc == DayCount.ACT_360:
         return days / 360.0
     if dc == DayCount.ACT_365F:

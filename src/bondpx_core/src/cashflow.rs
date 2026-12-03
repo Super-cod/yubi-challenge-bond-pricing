@@ -149,15 +149,13 @@ pub fn compute_accrued(
         ));
     }
     if settlement_date < issue {
-        return Ok(AccruedInfo {
-            settlement_date,
-            outstanding_notional: out_notional,
-            accrued_per_100: 0.0,
-            is_ex_coupon: false,
-            current_period_idx: 0,
-            prev_coupon_date: -1,
-            next_coupon_date: periods.first().map(|p| p.pay_date).unwrap_or(-1),
-        });
+        return Err(CoreError::new(
+            ErrorCode::EValidation,
+            "Settlement date is before issue date (pre-issue settlement unsupported)",
+        ));
+    }
+    if periods.is_empty() || cashflows.len() != periods.len() {
+        return Err(CoreError::new(ErrorCode::ESchedule, "Empty or inconsistent schedule"));
     }
 
     let mut cur_idx = periods.len() - 1;

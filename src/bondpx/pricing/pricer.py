@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 
+from bondpx.conventions.dates import add_months
 from bondpx.conventions.daycount import year_fraction
 from bondpx.errors import ValidationError
 from bondpx.models.enums import YieldConvention
@@ -48,49 +50,67 @@ def _discount_exponents(
             )
             if cf.pay_date <= settle or amt == 0.0:
                 continue
+            if ts.frequency == 0:
+                # A zero has no coupon periods: its schedule "reference period" is its whole
+                # life, which ACT/ACT ICMA would count as one year. Measure time in notional
+                # annual reference periods ending at maturity instead.
+                ref_start, ref_end, yf_freq = add_months(p.acc_end, -12, eom=False), p.acc_end, 1
+            else:
+                ref_start, ref_end, yf_freq = p.ref_start, p.ref_end, ts.frequency
             t_years = year_fraction(
                 settle,
                 p.acc_end,
                 ts.day_count,
-                ref_start=p.ref_start,
-                ref_end=p.ref_end,
-                freq=ts.frequency if ts.frequency > 0 else 1,
+                ref_start=ref_start,
+                ref_end=ref_end,
+                freq=yf_freq,
                 is_maturity=(idx == len(cashflows) - 1),
             )
             items.append((amt * scale, f * t_years))
         return items
 
-    # STREET convention: periodic compounding at coupon/yield frequency
-    p0 = periods[cur_idx]
-    yf_full = year_fraction(
-        p0.acc_start,
-        p0.acc_end,
-        ts.day_count,
-        ref_start=p0.ref_start,
-        ref_end=p0.ref_end,
-        freq=ts.frequency,
-        is_maturity=(cur_idx == len(cashflows) - 1),
-    )
-    yf_rem = year_fraction(
-        max(settle, p0.acc_start),
-        p0.acc_end,
-        ts.day_count,
-        ref_start=p0.ref_start,
-        ref_end=p0.ref_end,
-        freq=ts.frequency,
-        is_maturity=(cur_idx == len(cashflows) - 1),
-    )
-    w = (yf_rem / yf_full) if yf_full > 0.0 else 0.0
+    # STREET convention: exponents counted in *regular reference periods*.
+    # e_first = yf(settle, end_0) / yf(ref_0); e_k = e_{k-1} + yf(start_k, end_k) / yf(ref_k).
+    # A regular period contributes exactly 1; a stub contributes its length relative to the
+    # notional regular period (ICMA reference period), matching QuantLib's ActualActual(ISMA).
     step_ratio = f / ts.frequency
-
-    for offset, idx in enumerate(range(cur_idx, len(cashflows))):
+    n = len(cashflows)
+    e = 0.0
+    for idx in range(cur_idx, n):
+        p = periods[idx]
+        start = max(settle, p.acc_start) if idx == cur_idx else p.acc_start
+        e += _periods_in_reference_units(ts, p, start, idx == n - 1)
         cf = cashflows[idx]
         amt = cf.principal_amount if (idx == cur_idx and accrued.is_ex_coupon) else cf.total_amount
         if cf.pay_date <= settle or amt == 0.0:
             continue
-        m = (w + offset) * step_ratio
-        items.append((amt * scale, m))
+        items.append((amt * scale, e * step_ratio))
     return items
+
+
+def _periods_in_reference_units(ts: TermSheet, p: Period, start: date, is_last: bool) -> float:
+    """Length of `[start, p.acc_end]` measured in units of the period's regular reference period."""
+    yf_ref = year_fraction(
+        p.ref_start,
+        p.ref_end,
+        ts.day_count,
+        ref_start=p.ref_start,
+        ref_end=p.ref_end,
+        freq=ts.frequency,
+        is_maturity=False,
+    )
+    if yf_ref <= 0.0:
+        return 0.0
+    yf_part = year_fraction(
+        start,
+        p.acc_end,
+        ts.day_count,
+        ref_start=p.ref_start,
+        ref_end=p.ref_end,
+        freq=ts.frequency,
+        is_maturity=is_last,
+    )
+    return yf_part / yf_ref
 
 
 def price_and_derivatives(

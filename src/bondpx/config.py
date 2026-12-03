@@ -54,9 +54,7 @@ def load_config() -> AppConfig:
     threads = _parse_positive_int(
         "BONDPX_THREADS", os.environ.get("BONDPX_THREADS"), default_threads
     )
-    max_batch = _parse_positive_int(
-        "BONDPX_MAX_BATCH", os.environ.get("BONDPX_MAX_BATCH"), 100_000
-    )
+    max_batch = _parse_positive_int("BONDPX_MAX_BATCH", os.environ.get("BONDPX_MAX_BATCH"), 100_000)
     max_body_mb = _parse_positive_int(
         "BONDPX_MAX_BODY_MB", os.environ.get("BONDPX_MAX_BODY_MB"), 50
     )
