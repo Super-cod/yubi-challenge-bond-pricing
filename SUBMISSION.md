@@ -22,7 +22,7 @@ Both interpretations: (a) analytic **price–yield elasticity** (`-D_mod · y`) 
 - **Property tests (Hypothesis):** date round-trips, ACT additivity, price monotonic in yield, price↔yield round-trips.
 - **Analytics:** bootstrap reprices every par pillar; Z-spread round-trips; YTW = YTM without calls, < YTM for premium bonds called at par; modified duration equals `-(dP/dy)/P` by finite difference.
 - **Parity & determinism:** Python↔Rust `|Δ| ≤ 1e-9` on all 1,130 Rust-routed sample bonds; whole-pipeline agreement; byte-identical `results.csv` SHA-256 across runs.
-- **Robustness:** malformed FFI buffers, RFC 7807 errors, malformed curve/market payloads (422, not 500), API key, 8-worker concurrency. **133 tests** pass locally and in the Docker `test` stage with `BONDPX_REQUIRE_RUST=1`.
+- **Robustness:** malformed FFI buffers, RFC 7807 errors, malformed curve/market payloads (422, not 500), API key, 8-worker concurrency. **136 tests** pass locally and in the Docker `test` stage with `BONDPX_REQUIRE_RUST=1`.
 
 ## 6. Performance
 `bondpx bench --repeat 5` on the 1,130 Rust-routed bonds; one warm-up, then 5 timed runs. Rust timings include marshalling. Mean with 95% t-interval, 16-core Intel laptop:

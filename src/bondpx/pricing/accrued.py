@@ -13,7 +13,6 @@ from bondpx.errors import SettledAfterMaturityError, ValidationError
 from bondpx.models.enums import BDC
 from bondpx.models.results import Cashflow, Period
 from bondpx.models.termsheet import TermSheet
-from bondpx.pricing.cashflows import outstanding_notional_at
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,13 +46,6 @@ def compute_accrued(
             context={"bond_id": ts.bond_id},
         )
 
-    out_notional = outstanding_notional_at(ts, settlement_date)
-    if out_notional <= 0.0:
-        raise SettledAfterMaturityError(
-            f"Outstanding notional is 0 at settlement {settlement_date}",
-            context={"bond_id": ts.bond_id},
-        )
-
     if settlement_date < ts.issue_date:
         # When-issued settlement is out of scope (PROJECT_ANALYSIS A7): pricing it as if
         # settled on the issue date would silently ignore the pre-issue discounting period.
@@ -74,6 +66,16 @@ def compute_accrued(
 
     p = periods[cur_idx]
     cf = cashflows[cur_idx]
+    # Outstanding notional = the notional the current period accrues on. Amortisation is paid
+    # with the coupon at period end (see build_cashflows), so principal is still outstanding
+    # until then even if its contractual date has passed. This keeps "per 100 of outstanding"
+    # consistent with the remaining principal flows, which sum to exactly this notional.
+    out_notional = cf.notional_outstanding
+    if out_notional <= 0.0:
+        raise SettledAfterMaturityError(
+            f"Outstanding notional is 0 at settlement {settlement_date}",
+            context={"bond_id": ts.bond_id},
+        )
     prev_cpn = p.acc_start if cur_idx > 0 else None
     next_cpn = p.pay_date
 

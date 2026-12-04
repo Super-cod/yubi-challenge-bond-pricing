@@ -149,13 +149,10 @@ fn price_one(inp: &BatchInput<'_>, i: usize) -> Result<BondRowOut, CoreError> {
     let acc = compute_accrued(
         inp.issue[i],
         inp.maturity[i],
-        inp.face[i],
         freq,
         dc,
         inp.record_days[i],
         settle,
-        &inp.amort_dates[a0..a1],
-        &inp.amort_amounts[a0..a1],
         &cal,
         &periods,
         &cfs,

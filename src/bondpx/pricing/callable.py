@@ -19,7 +19,6 @@ from bondpx.conventions.daycount import year_fraction
 from bondpx.models.results import Cashflow, Period
 from bondpx.models.termsheet import TermSheet
 from bondpx.pricing.accrued import AccruedInfo
-from bondpx.pricing.cashflows import outstanding_notional_at
 from bondpx.pricing.solver import solve_yield_detailed
 
 
@@ -62,8 +61,12 @@ def _truncate_at_call(
             else 0.0
         )
         coupon = cf.notional_outstanding * cf.coupon_rate * yf
-        scheduled_amort = sum(a.amount for a in ts.amortization if a.pay_date == call_date)
-        remaining = outstanding_notional_at(ts, call_date)
+        # Amortisation due by the call date is repaid at par; the rest of the notional this
+        # period accrues on is redeemed at the call price.
+        scheduled_amort = sum(
+            a.amount for a in ts.amortization if p.acc_start < a.pay_date <= call_date
+        )
+        remaining = max(0.0, cf.notional_outstanding - scheduled_amort)
         principal = scheduled_amort + remaining * call_price / 100.0
         out_p.append(p.model_copy(update={"acc_end": call_date, "pay_date": call_date}))
         out_c.append(

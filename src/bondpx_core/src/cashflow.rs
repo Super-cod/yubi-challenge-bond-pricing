@@ -124,13 +124,10 @@ pub fn build_cashflows(
 pub fn compute_accrued(
     issue: i32,
     maturity: i32,
-    face: f64,
     freq: i32,
     dc: DayCount,
     record_days: i32,
     settlement_date: i32,
-    amort_dates: &[i32],
-    amort_amounts: &[f64],
     cal: &CalendarView<'_>,
     periods: &[Period],
     cashflows: &[Cashflow],
@@ -139,13 +136,6 @@ pub fn compute_accrued(
         return Err(CoreError::new(
             ErrorCode::ESettledAfterMaturity,
             "Settlement date is on or after maturity",
-        ));
-    }
-    let out_notional = outstanding_notional_at(face, amort_dates, amort_amounts, settlement_date);
-    if out_notional <= 0.0 {
-        return Err(CoreError::new(
-            ErrorCode::ESettledAfterMaturity,
-            "Outstanding notional is 0 at settlement",
         ));
     }
     if settlement_date < issue {
@@ -167,6 +157,15 @@ pub fn compute_accrued(
     }
     let p = periods[cur_idx];
     let cf = cashflows[cur_idx];
+    // Outstanding notional = the notional the current period accrues on: amortisation is paid
+    // with the coupon at period end, so it stays outstanding until then (mirrors accrued.py).
+    let out_notional = cf.notional_outstanding;
+    if out_notional <= 0.0 {
+        return Err(CoreError::new(
+            ErrorCode::ESettledAfterMaturity,
+            "Outstanding notional is 0 at settlement",
+        ));
+    }
     let prev_cpn = if cur_idx > 0 { p.acc_start } else { -1 };
     let next_cpn = p.pay_date;
 
