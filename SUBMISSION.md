@@ -9,7 +9,7 @@ A **Python 3.12** reference implementation (`src/bondpx/`) is the source of trut
 ## 3. Correctness & Conventions
 - **Dates & Calendars:** Proleptic Gregorian `int32` serials; holiday calendars with a `valid_until` horizon (`W_CALENDAR_HORIZON`).
 - **Day Counts:** `THIRTY_360_US`, `THIRTY_E_360`, `THIRTY_E_360_ISDA`, `ACT_360`, `ACT_365F`, `ACT_ACT_ISDA`, `ACT_ACT_ICMA`, `ACT_365_IN` (`IN_CORP` preset; verify against current SEBI/FIMMDA rules).
-- **Yield conventions:** `STREET` counts discount exponents in ICMA reference periods (a stub counts as its fraction of a regular period); `YF_COMPOUND` uses `k·yf(settle, pay)`.
+- **Yield conventions:** `STREET` (SIFMA): first exponent (E − A)/E, then one per full period, stubs as a fraction of the reference period (E = 360/f for 30/360); `YF_COMPOUND` uses `k·yf(settle, pay)`.
 - **Curves & spreads:** par-yield bootstrap (repricing error ≤ 1e-10), zero or discount-factor input, linear-zero or log-linear-DF interpolation; Z-spread (solved), G-spread (vs par yield) and I-spread (vs zero, same compounding).
 - **Callables:** yield-to-call per future call date on a truncated schedule; YTW is the minimum including maturity.
 - **Numerical Policy:** IEEE-754 `f64`, Newton-Raphson with Brent fallback (`tol=1e-12`), no fast-math, deterministic output order.
@@ -22,7 +22,7 @@ Both interpretations: (a) analytic **price–yield elasticity** (`-D_mod · y`) 
 - **Property tests (Hypothesis):** date round-trips, ACT additivity, price monotonic in yield, price↔yield round-trips.
 - **Analytics:** bootstrap reprices every par pillar; Z-spread round-trips; YTW = YTM without calls, < YTM for premium bonds called at par; modified duration equals `-(dP/dy)/P` by finite difference.
 - **Parity & determinism:** Python↔Rust `|Δ| ≤ 1e-9` on all 1,130 Rust-routed sample bonds; whole-pipeline agreement; byte-identical `results.csv` SHA-256 across runs.
-- **Robustness:** malformed FFI buffers, RFC 7807 errors, malformed curve/market payloads (422, not 500), API key, 8-worker concurrency. **136 tests** pass locally and in the Docker `test` stage with `BONDPX_REQUIRE_RUST=1`.
+- **Robustness:** malformed FFI buffers, RFC 7807 errors, malformed curve/market payloads (422, not 500), API key, 8-worker concurrency. **139 tests** pass locally and in the Docker `test` stage with `BONDPX_REQUIRE_RUST=1`.
 
 ## 6. Performance
 `bondpx bench --repeat 5` on the 1,130 Rust-routed bonds; one warm-up, then 5 timed runs. Rust timings include marshalling. Mean with 95% t-interval, 16-core Intel laptop:

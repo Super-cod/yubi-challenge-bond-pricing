@@ -69,8 +69,16 @@ fn discount_exponents(
     let mut e = 0.0;
     for idx in cur_idx..n {
         let p = periods[idx];
-        let start = if idx == cur_idx { settle.max(p.acc_start) } else { p.acc_start };
-        e += periods_in_reference_units(freq, dc, &p, start, idx == n - 1)?;
+        // Full coupon period = exactly 1; a stub counts relative to the reference period.
+        e += if p.is_stub {
+            periods_in_reference_units(freq, dc, &p, p.acc_start, p.acc_end, idx == n - 1)?
+        } else {
+            1.0
+        };
+        if idx == cur_idx && settle > p.acc_start {
+            // Remaining = period - accrued (SIFMA DSC = E - A); see pricer.py.
+            e -= periods_in_reference_units(freq, dc, &p, p.acc_start, settle, false)?;
+        }
         let cf = cashflows[idx];
         let amt = if idx == cur_idx && accrued.is_ex_coupon {
             cf.principal_amount
@@ -85,34 +93,41 @@ fn discount_exponents(
     Ok(items)
 }
 
-/// Length of `[start, p.acc_end]` in units of the period's regular reference period.
+/// Length of `[start, end]` in units of the period's regular reference period.
 fn periods_in_reference_units(
     freq: i32,
     dc: DayCount,
     p: &Period,
     start: i32,
-    is_last: bool,
+    end: i32,
+    is_maturity: bool,
 ) -> Result<f64, CoreError> {
-    let yf_ref = year_fraction(
-        p.ref_start,
-        p.ref_end,
-        dc,
-        Some(p.ref_start),
-        Some(p.ref_end),
-        Some(freq),
-        false,
-    )?;
+    // 30/360 family: reference period is 360/f days by definition (SIFMA E); see pricer.py.
+    let yf_ref = match dc {
+        DayCount::Thirty360Us | DayCount::ThirtyE360 | DayCount::ThirtyE360Isda => {
+            1.0 / f64::from(freq)
+        }
+        _ => year_fraction(
+            p.ref_start,
+            p.ref_end,
+            dc,
+            Some(p.ref_start),
+            Some(p.ref_end),
+            Some(freq),
+            false,
+        )?,
+    };
     if yf_ref <= 0.0 {
         return Ok(0.0);
     }
     let yf_part = year_fraction(
         start,
-        p.acc_end,
+        end,
         dc,
         Some(p.ref_start),
         Some(p.ref_end),
         Some(freq),
-        is_last,
+        is_maturity,
     )?;
     Ok(yf_part / yf_ref)
 }

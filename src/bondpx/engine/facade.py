@@ -147,6 +147,8 @@ def run_pipeline(
         ts_path = data_dir / "termsheets.json"
     if not ts_path.exists():
         raise ValidationError(f"No termsheets.csv or termsheets.json found in {data_dir}")
+    if not (data_dir / "market.json").exists():
+        raise ValidationError(f"No market.json found in {data_dir}")
 
     cal_specs = load_calendars(data_dir, max_input_mb=cfg.max_input_mb)
     calendars = {cid: Calendar.from_spec(spec) for cid, spec in cal_specs.items()}

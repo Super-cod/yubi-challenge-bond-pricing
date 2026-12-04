@@ -8,10 +8,12 @@ from datetime import date
 from bondpx.conventions.dates import add_months
 from bondpx.conventions.daycount import year_fraction
 from bondpx.errors import ValidationError
-from bondpx.models.enums import YieldConvention
+from bondpx.models.enums import DayCount, YieldConvention
 from bondpx.models.results import Cashflow, Period
 from bondpx.models.termsheet import TermSheet
 from bondpx.pricing.accrued import AccruedInfo
+
+_THIRTY_360 = frozenset({DayCount.THIRTY_360_US, DayCount.THIRTY_E_360, DayCount.THIRTY_E_360_ISDA})
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +72,8 @@ def _discount_exponents(
         return items
 
     # STREET convention: exponents counted in *regular reference periods*.
-    # e_first = yf(settle, end_0) / yf(ref_0); e_k = e_{k-1} + yf(start_k, end_k) / yf(ref_k).
+    # e_first = (yf(start_0, end_0) - yf(start_0, settle)) / yf(ref_0);
+    # e_k = e_{k-1} + yf(start_k, end_k) / yf(ref_k).
     # A regular period contributes exactly 1; a stub contributes its length relative to the
     # notional regular period (ICMA reference period), matching QuantLib's ActualActual(ISMA).
     step_ratio = f / ts.frequency
@@ -78,8 +81,18 @@ def _discount_exponents(
     e = 0.0
     for idx in range(cur_idx, n):
         p = periods[idx]
-        start = max(settle, p.acc_start) if idx == cur_idx else p.acc_start
-        e += _periods_in_reference_units(ts, p, start, idx == n - 1)
+        # A full coupon period counts exactly 1 (SIFMA "N - 1 whole periods"); a stub counts
+        # its length relative to the regular reference period.
+        e += (
+            _periods_in_reference_units(ts, p, p.acc_start, p.acc_end, idx == n - 1)
+            if p.is_stub
+            else 1.0
+        )
+        if idx == cur_idx and settle > p.acc_start:
+            # Remaining fraction = period fraction - accrued fraction (SIFMA DSC = E - A).
+            # Measuring [settle, end] directly is not equivalent for non-additive day counts:
+            # under 30/360, Jul-31 -> Dec-07 is 127 days but Dec-07 -> Jan-31 is 54, not 53.
+            e -= _periods_in_reference_units(ts, p, p.acc_start, settle, False)
         cf = cashflows[idx]
         amt = cf.principal_amount if (idx == cur_idx and accrued.is_ex_coupon) else cf.total_amount
         if cf.pay_date <= settle or amt == 0.0:
@@ -88,27 +101,37 @@ def _discount_exponents(
     return items
 
 
-def _periods_in_reference_units(ts: TermSheet, p: Period, start: date, is_last: bool) -> float:
-    """Length of `[start, p.acc_end]` measured in units of the period's regular reference period."""
-    yf_ref = year_fraction(
-        p.ref_start,
-        p.ref_end,
-        ts.day_count,
-        ref_start=p.ref_start,
-        ref_end=p.ref_end,
-        freq=ts.frequency,
-        is_maturity=False,
-    )
+def _periods_in_reference_units(
+    ts: TermSheet, p: Period, start: date, end: date, is_maturity: bool
+) -> float:
+    """Length of `[start, end]` measured in units of the period's regular reference period.
+
+    For the 30/360 family the reference period is 360/frequency days by definition (SIFMA
+    `E = 360 / f`), even when the period's own 30/360 length differs (e.g. Aug-30 -> Feb-28
+    is 178 days). Otherwise it is the ICMA reference period measured in the day count.
+    """
+    if ts.day_count in _THIRTY_360:
+        yf_ref = 1.0 / ts.frequency
+    else:
+        yf_ref = year_fraction(
+            p.ref_start,
+            p.ref_end,
+            ts.day_count,
+            ref_start=p.ref_start,
+            ref_end=p.ref_end,
+            freq=ts.frequency,
+            is_maturity=False,
+        )
     if yf_ref <= 0.0:
         return 0.0
     yf_part = year_fraction(
         start,
-        p.acc_end,
+        end,
         ts.day_count,
         ref_start=p.ref_start,
         ref_end=p.ref_end,
         freq=ts.frequency,
-        is_maturity=is_last,
+        is_maturity=is_maturity,
     )
     return yf_part / yf_ref
 

@@ -229,10 +229,13 @@ class RustBatchBackend:
         cols = marshal_batch(termsheets, quotes_by_id, calendars, as_of, explicit_settlement)
         raw_out = _core.price_batch(cols)
         results = unmarshal_results(termsheets, raw_out, backend_label=self.name)
-        # Rows reach Rust only without calls (`needs_python`), so yield-to-worst is the YTM.
+        # Rust has no call logic: YTW = YTM when no call remains after settlement (routing
+        # sends callable rows to Python; otherwise YTW stays NaN rather than a wrong number).
         return [
             r.model_copy(update={"ytw": r.ytm})
-            if r.status == ResultStatus.OK and not ts.calls
+            if r.status == ResultStatus.OK
+            and r.settlement_date is not None
+            and all(c.call_date <= r.settlement_date for c in ts.calls)
             else r
             for ts, r in zip(termsheets, results, strict=True)
         ]

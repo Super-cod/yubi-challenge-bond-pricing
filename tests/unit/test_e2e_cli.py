@@ -27,3 +27,14 @@ def test_cli_gen_data_and_run_e2e(tmp_path: Path) -> None:
     assert (out_dir / "cashflows.csv").exists()
     assert (out_dir / "elasticity.json").exists()
     assert (out_dir / "run_report.json").exists()
+
+
+def test_cli_reports_bad_input_as_one_line_error(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from bondpx.cli import app
+
+    result = CliRunner().invoke(app, ["run", "--data", str(tmp_path), "--out", str(tmp_path / "o")])
+    assert result.exit_code == 2
+    assert "error [E_VALIDATION]" in result.output
+    assert "Traceback" not in result.output
