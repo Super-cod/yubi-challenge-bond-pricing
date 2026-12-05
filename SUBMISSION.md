@@ -2,7 +2,7 @@
 **Candidate Name:** Swayam Kapoor  
 **Institution & Roll Identifier:** VIT Chennai | 23BCE1692  
 **GitHub Repository Link:** https://github.com/Super-cod/yubi-challenge-bond-pricing  
-**Target Commit Hash:** PENDING
+**Target Commit Hash:** a6ec6edb71809d30cb278e7bcc32f4ff3ee7d7eb
 
 ## 1. Problem Definition
 Price a large bond portfolio deterministically and fast: parse term sheets and market data, build cash-flow schedules under real conventions (day counts, stubs, business days, amortisation, step-ups, calls), convert price ↔ yield, compute risk and price elasticity of demand. Same input, same output; bad rows fail individually, never the whole run.
